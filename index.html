@@ -86,6 +86,13 @@
     .input:focus,.select:focus{border-color:var(--cyan)}
     .trade-grid{display:grid;gap:10px}.trade{padding:12px}.trade-head{display:flex;align-items:center;gap:8px}.mini-avatar{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:linear-gradient(135deg,#393b86,#765ad0)}
     .trade-info{flex:1}.trade-info b{font-size:14px}.trade-info span{display:block;font-size:12px;color:var(--muted)}.cat-chip{margin:10px 0;padding:9px;border-radius:12px;background:rgba(255,255,255,.035);font-size:14px}
+    .trade-overview{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+    .trade-overview div{min-width:0;padding:10px 7px;border-radius:14px;text-align:center;background:rgba(255,255,255,.055);border:1px solid rgba(162,177,255,.1)}
+    .trade-overview b{display:block;font-size:18px;color:var(--cyan);overflow:hidden;text-overflow:ellipsis}
+    .trade-overview span{display:block;margin-top:3px;font-size:12px;color:var(--muted)}
+    .trade-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+    .trade-tabs button{min-height:48px;border-radius:13px;background:rgba(130,139,194,.12);color:var(--muted);font-weight:900}
+    .trade-tabs button.active{background:linear-gradient(135deg,#9544ff,#604bff);color:#fff;box-shadow:0 8px 22px rgba(133,65,255,.28)}
     .tabs-title{margin:16px 0 9px}.profile-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.stat{text-align:left;padding:10px;border-radius:14px}.stat b{display:block;font-size:16px}.stat span{font-size:12px;color:var(--muted)}
     .profile-hero{position:relative;overflow:hidden;text-align:center;padding:18px 14px 14px;margin-bottom:10px}
     .profile-hero:before{content:"";position:absolute;inset:0;background:repeating-conic-gradient(from 0deg at 50% 50%,rgba(143,113,255,.12) 0deg 12deg,transparent 12deg 24deg);opacity:.46}
@@ -308,6 +315,15 @@
           <h3 class="section-title">Торговый кошелёк Telegram</h3>
           <p class="item-desc">Обменяй серверных котов на BIT или торговые кейсы. Старые локальные предметы сюда не переносятся.</p>
           <div class="balance-card">Торговые BIT: <strong id="tradeBalance">—</strong></div>
+          <div class="trade-overview">
+            <div><b id="tradeCatCount">0</b><span>Котов</span></div>
+            <div><b id="tradeCaseCount">0</b><span>Кейсов</span></div>
+            <div><b id="tradeListingCount">0</b><span>Лотов</span></div>
+          </div>
+          <div class="trade-tabs" id="tradeTabs">
+            <button class="active" data-trade-mode="buy">Купить кота</button>
+            <button data-trade-mode="sell">Продать кота</button>
+          </div>
           <p class="item-desc" id="tradeStatus">Для торговли открой игру из Telegram.</p>
           <button class="secondary-btn" id="openTradeCaseBtn" disabled>Купить торговый кейс за 150 BIT</button>
           <h4>Мои торговые кейсы</h4>
@@ -456,6 +472,7 @@
     let tradeListings = [];
     let tradeDataLoaded = false;
     let tradeLoadError = null;
+    let tradeMode = "buy";
     let syncLocked = false;
     let remoteSyncReady = false;
     let remoteSyncTimer = null;
@@ -741,6 +758,15 @@
       const cases=document.getElementById("tradeCases");
       const inventory=document.getElementById("tradeInventory");
       const market=document.getElementById("market");
+      document.getElementById("tradeCatCount").textContent=tradeDataLoaded?tradeCats.length:"—";
+      document.getElementById("tradeCaseCount").textContent=tradeDataLoaded?tradeCases.length:"—";
+      document.getElementById("tradeListingCount").textContent=tradeDataLoaded?tradeListings.length:"—";
+      const sellMode=tradeMode==="sell";
+      cases.closest(".trade-grid").style.display=sellMode?"":"none";
+      inventory.closest(".trade-grid").style.display=sellMode?"":"none";
+      openCase.style.display=sellMode?"none":"";
+      const marketTitle=document.querySelector("#tradesView .tabs-title");
+      if(marketTitle)marketTitle.firstChild.textContent=sellMode?"Мои лоты ":"Рынок Telegram ";
       if(!tg||!tg.initData){
         balance.textContent="—";
         status.textContent="Открой игру из Telegram, чтобы торговать проверенными котами.";
@@ -863,6 +889,14 @@
       if(e.target.id==="closeCatBtn")document.getElementById("catModal").classList.remove("open");
     });
     document.getElementById("openTradeCaseBtn").addEventListener("click",()=>performTradeAction("openCase",{},"Торговый кейс куплен"));
+    document.getElementById("tradeTabs").addEventListener("click",event=>{
+      const button=event.target.closest("[data-trade-mode]");
+      if(!button)return;
+      tradeMode=button.dataset.tradeMode;
+      document.querySelectorAll("#tradeTabs button").forEach(tab=>tab.classList.toggle("active",tab===button));
+      haptic();
+      renderTrades();
+    });
     document.getElementById("tradeCases").addEventListener("click",event=>{
       const button=event.target.closest("[data-open-trade-case]");
       if(button)performTradeAction("openStoredCase",{caseId:button.dataset.openTradeCase},"Кейс открыт: получен серверный кот");
