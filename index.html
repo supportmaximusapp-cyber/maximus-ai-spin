@@ -326,12 +326,12 @@
           </div>
           <p class="item-desc" id="tradeStatus">Для торговли открой игру из Telegram.</p>
           <button class="secondary-btn" id="openTradeCaseBtn" disabled>Купить торговый кейс за 150 BIT</button>
-          <h4>Мои торговые кейсы</h4>
+          <h4 id="tradeCasesTitle">Мои торговые кейсы</h4>
           <div class="trade-grid" id="tradeCases"></div>
-          <h4>Мои серверные коты</h4>
+          <h4 id="tradeInventoryTitle">Мои серверные коты</h4>
           <div class="trade-grid" id="tradeInventory"></div>
         </div>
-        <h3 class="section-title tabs-title">Рынок Telegram <button class="buy" id="refreshTradeMarketBtn">Обновить</button></h3>
+        <h3 class="section-title tabs-title"><span id="tradeMarketTitle">Коты на рынке</span> <button class="buy" id="refreshTradeMarketBtn">Обновить</button></h3>
         <div class="trade-grid" id="market"></div>
       </section>
 
@@ -758,15 +758,20 @@
       const cases=document.getElementById("tradeCases");
       const inventory=document.getElementById("tradeInventory");
       const market=document.getElementById("market");
+      const casesTitle=document.getElementById("tradeCasesTitle");
+      const inventoryTitle=document.getElementById("tradeInventoryTitle");
+      const marketTitle=document.getElementById("tradeMarketTitle");
       document.getElementById("tradeCatCount").textContent=tradeDataLoaded?tradeCats.length:"—";
       document.getElementById("tradeCaseCount").textContent=tradeDataLoaded?tradeCases.length:"—";
       document.getElementById("tradeListingCount").textContent=tradeDataLoaded?tradeListings.length:"—";
       const sellMode=tradeMode==="sell";
-      cases.closest(".trade-grid").style.display=sellMode?"":"none";
-      inventory.closest(".trade-grid").style.display=sellMode?"":"none";
-      openCase.style.display=sellMode?"none":"";
-      const marketTitle=document.querySelector("#tradesView .tabs-title");
-      if(marketTitle)marketTitle.firstChild.textContent=sellMode?"Мои лоты ":"Рынок Telegram ";
+      casesTitle.style.display=sellMode?"":"none";
+      cases.style.display=sellMode?"":"none";
+      inventoryTitle.style.display=sellMode?"":"none";
+      inventory.style.display=sellMode?"":"none";
+      openCase.style.display=sellMode?"":"none";
+      marketTitle.textContent=sellMode?"Мои лоты":"Коты на рынке";
+      market.style.display=sellMode?"":"none";
       if(!tg||!tg.initData){
         balance.textContent="—";
         status.textContent="Открой игру из Telegram, чтобы торговать проверенными котами.";
@@ -814,16 +819,22 @@
         <input class="input" type="number" min="1" max="1000000" value="150" data-price-for="${escapeHtml(cat.id)}" aria-label="Цена в BIT">
         <button class="buy" style="width:100%;margin-top:8px" data-list-cat="${escapeHtml(cat.id)}" ${cat.is_listed?"disabled":""}>${cat.is_listed?"Уже выставлен":"Выставить на обмен"}</button>
       </div>`).join(""):'<div class="empty" style="grid-column:1/-1">Серверных котов пока нет. Открой торговый кейс.</div>';
-      market.innerHTML=tradeListings.length?tradeListings.map(listing=>{
+      const visibleListings=tradeListings.filter(listing=>
+        sellMode?listing.sellerId===tradePlayer.telegramId:listing.sellerId!==tradePlayer.telegramId
+      );
+      market.innerHTML=visibleListings.length?visibleListings.map(listing=>{
         const own=listing.sellerId===tradePlayer.telegramId;
         const payment=listing.requestedType==="case"?"за 1 торговый кейс":`за ${listing.price} BIT`;
+        const cannotAfford=listing.requestedType==="case"
+          ?tradeCases.length<listing.requestedAmount
+          :tradePlayer.balance<listing.price;
         return `<div class="trade card">
           <div class="trade-head"><div class="mini-avatar">🐈</div><div class="trade-info"><b>${escapeHtml(listing.sellerName)}</b><span>${own?"Твой лот":"Игрок Telegram"}</span></div></div>
           <div class="cat-chip">🐈‍⬛ ${escapeHtml(listing.catName)} · ${escapeHtml(names[listing.rarity]||listing.rarity)}</div>
-          <button class="buy" style="width:100%" data-buy-listing="${escapeHtml(listing.id)}" ${own?"disabled":""}>${own?"Твой лот":`Получить кота ${payment}`}</button>
+          <button class="buy" style="width:100%" data-buy-listing="${escapeHtml(listing.id)}" ${own||cannotAfford?"disabled":""}>${own?"Твой лот":cannotAfford?(listing.requestedType==="case"?"Нужен торговый кейс":`Нужно ${listing.price} BIT`):`Получить кота ${payment}`}</button>
           ${own?`<button class="secondary-btn" data-cancel-listing="${escapeHtml(listing.id)}">Снять с продажи</button>`:""}
         </div>`;
-      }).join(""):'<div class="empty" style="grid-column:1/-1">Реальных предложений пока нет.</div>';
+      }).join(""):`<div class="empty" style="grid-column:1/-1">${sellMode?"У тебя пока нет активных лотов. Выставь кота из инвентаря.":"Реальных предложений пока нет."}</div>`;
     }
     async function refreshTradeData(){
       if(!tg||!tg.initData)return;
@@ -914,6 +925,12 @@
       const price=Number(priceInput.value);
       if(requestedType==="bit"&&(!Number.isSafeInteger(price)||price<1||price>1000000))return toast("Укажи цену от 1 до 1000000 BIT");
       performTradeAction("createListing",{catId:button.dataset.listCat,requestedType,price,requestedAmount:requestedType==="case"?1:price},requestedType==="case"?"Кот выставлен в обмен на кейс":"Кот выставлен на рынок");
+    });
+    document.getElementById("tradeInventory").addEventListener("change",event=>{
+      const select=event.target.closest("[data-request-for]");
+      if(!select)return;
+      const priceInput=select.closest(".trade").querySelector("[data-price-for]");
+      priceInput.hidden=select.value==="case";
     });
     document.getElementById("market").addEventListener("click",event=>{
       const buy=event.target.closest("[data-buy-listing]");
