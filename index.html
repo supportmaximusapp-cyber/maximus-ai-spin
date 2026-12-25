@@ -752,7 +752,9 @@
       }
       if(tradeLoadError){
         balance.textContent="—";
-        status.textContent=`Торговый сервер не подключён: ${tradeLoadError}`;
+        status.textContent=tradeLoadError.toLowerCase().includes("not found")
+          ? "Код трейдов ещё не опубликован в Cloudflare Worker."
+          : `Торговый сервер не подключён: ${tradeLoadError}`;
         openCase.disabled=true;
         cases.innerHTML='<div class="empty" style="grid-column:1/-1">Не удалось загрузить кейсы.</div>';
         inventory.innerHTML='<div class="empty" style="grid-column:1/-1">Не удалось загрузить серверный инвентарь.</div>';
