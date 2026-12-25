@@ -305,18 +305,17 @@
 
       <section class="view" id="tradesView">
         <div class="card card-pad">
-          <h3 class="section-title">Мои лоты / Создать трейд</h3>
-          <select class="select" id="tradeCat"><option value="">Выберите кота из инвентаря</option></select>
-          <div style="height:8px"></div>
-          <input class="input" id="tradePrice" type="number" min="0" placeholder="Цена в BIT (0 = обмен)">
-          <button class="secondary-btn" id="createTradeBtn">Выставить на витрину</button>
-          <button class="secondary-btn" id="createCodeBtn">Сгенерировать код обмена</button>
-          <input class="input" id="exchangeCodeInput" placeholder="Ввести код обмена друга" style="margin-top:8px">
-          <button class="secondary-btn" id="useCodeBtn">Применить код</button>
+          <h3 class="section-title">Торговый кошелёк Telegram</h3>
+          <p class="item-desc">Обменяй серверных котов на BIT или торговые кейсы. Старые локальные предметы сюда не переносятся.</p>
+          <div class="balance-card">Торговые BIT: <strong id="tradeBalance">—</strong></div>
+          <p class="item-desc" id="tradeStatus">Для торговли открой игру из Telegram.</p>
+          <button class="secondary-btn" id="openTradeCaseBtn" disabled>Купить торговый кейс за 150 BIT</button>
+          <h4>Мои торговые кейсы</h4>
+          <div class="trade-grid" id="tradeCases"></div>
+          <h4>Мои серверные коты</h4>
+          <div class="trade-grid" id="tradeInventory"></div>
         </div>
-        <h3 class="section-title tabs-title">Рынок <button class="buy" id="refreshMarketBtn">Обновить</button></h3>
-        <input class="input" id="usernameSearch" placeholder="Поиск по @username или никнейму">
-        <div style="height:8px"></div>
+        <h3 class="section-title tabs-title">Рынок Telegram <button class="buy" id="refreshTradeMarketBtn">Обновить</button></h3>
         <div class="trade-grid" id="market"></div>
       </section>
 
@@ -418,7 +417,6 @@
             <div class="admin-grid">
               <button data-admin="resetBalance">Сбросить баланс</button>
               <button data-admin="spins">Восстановить 5 спинов</button>
-              <button data-admin="randomTrades">Обновить демо-рынок</button>
               <button data-admin="downloadBackup">Скачать резервную копию</button>
               <button class="wide" data-admin="clearHistory">Очистить историю спинов</button>
               <button class="wide" data-admin="clear" style="color:#ff8292">Полностью очистить прогресс</button>
@@ -434,6 +432,7 @@
 
   <script>
     const STORAGE_KEY = "maximus_ai_spin_v2";
+    const WORKER_API_URL = "https://wandering-disk-d18a.supportmaximus-app.workers.dev";
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) { tg.expand(); tg.ready(); }
 
@@ -451,14 +450,99 @@
     let brandTaps = [];
     let pendingCat = null;
     let adminTargetVerified = false;
-    let market = [];
-
+    let tradePlayer = null;
+    let tradeCats = [];
+    let tradeCases = [];
+    let tradeListings = [];
+    let tradeDataLoaded = false;
+    let tradeLoadError = null;
+    let syncLocked = false;
+    let remoteSyncReady = false;
+    let remoteSyncTimer = null;
+    let remoteSaveQueue = Promise.resolve();
+    let syncErrorShown = false;
     function loadState(){
       try { const saved=JSON.parse(localStorage.getItem(STORAGE_KEY)); return saved ? {...structuredClone(defaultState),...saved,
         upgrades:{...defaultState.upgrades,...(saved.upgrades||{})}} : structuredClone(defaultState); }
       catch(e){ return structuredClone(defaultState); }
     }
-    function saveState(){ localStorage.setItem(STORAGE_KEY,JSON.stringify(state)); render(); }
+    function mergeSavedState(saved){
+      if(!saved||typeof saved!=="object"||Array.isArray(saved))throw new Error("Сервер вернул некорректный прогресс");
+      return {...structuredClone(defaultState),...saved,upgrades:{...defaultState.upgrades,...(saved.upgrades||{})}};
+    }
+    async function requestRemoteSync(action,snapshot){
+      const body={action,initData:tg.initData};
+      if(snapshot)body.state=snapshot;
+      const response=await fetch(`${WORKER_API_URL}/api/sync`,{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(body)
+      });
+      const responseText=await response.text();
+      let result;
+      try { result=JSON.parse(responseText); }
+      catch { throw new Error(`Сервер вернул некорректный ответ (${response.status})`); }
+      if(!response.ok)throw new Error(result.error||`Ошибка сервера (${response.status})`);
+      return result;
+    }
+    async function requestTradeApi(action,payload={}){
+      const response=await fetch(`${WORKER_API_URL}/api/trades`,{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action,initData:tg.initData,...payload})
+      });
+      const responseText=await response.text();
+      let result;
+      try { result=JSON.parse(responseText); }
+      catch { throw new Error(`Сервер трейдов вернул некорректный ответ (${response.status})`); }
+      if(!response.ok)throw new Error(result.error||`Ошибка сервера трейдов (${response.status})`);
+      return result;
+    }
+    function scheduleRemoteSave(){
+      if(!remoteSyncReady)return;
+      clearTimeout(remoteSyncTimer);
+      const snapshot=JSON.parse(JSON.stringify(state));
+      remoteSyncTimer=setTimeout(()=>{
+        remoteSaveQueue=remoteSaveQueue
+          .then(()=>requestRemoteSync("save",snapshot))
+          .then(()=>{syncErrorShown=false;})
+          .catch(error=>{
+            console.error("Progress synchronization failed:",error);
+            if(!syncErrorShown){
+              toast(`Не удалось синхронизировать прогресс: ${error.message}`);
+              syncErrorShown=true;
+            }
+          });
+      },600);
+    }
+    function setSyncLock(locked){
+      syncLocked=locked;
+      document.querySelectorAll(".app button,.app input,.app select").forEach(control=>{
+        if(locked){
+          if(control.dataset.syncDisabled===undefined)control.dataset.syncDisabled=control.disabled?"true":"false";
+          control.disabled=true;
+        }else if(control.dataset.syncDisabled!==undefined){
+          control.disabled=control.dataset.syncDisabled==="true";
+          delete control.dataset.syncDisabled;
+        }
+      });
+    }
+    async function initializeRemoteProgress(){
+      const result=await requestRemoteSync("load");
+      if(result.state){
+        state=mergeSavedState(result.state);
+      }else{
+        const initialized=await requestRemoteSync("initialize",state);
+        state=mergeSavedState(initialized.state);
+      }
+      localStorage.setItem(STORAGE_KEY,JSON.stringify(state));
+      remoteSyncReady=true;
+    }
+    function saveState(){
+      localStorage.setItem(STORAGE_KEY,JSON.stringify(state));
+      render();
+      scheduleRemoteSave();
+    }
     function randomCode(prefix){ return prefix+"-"+Math.random().toString(36).slice(2,6).toUpperCase(); }
     function haptic(type="impact"){
       if(!tg || !tg.HapticFeedback) return;
@@ -469,6 +553,9 @@
     function toast(text){
       const el=document.createElement("div");el.className="toast";el.textContent=text;
       document.getElementById("toasts").appendChild(el);setTimeout(()=>el.remove(),2800);
+    }
+    function escapeHtml(value){
+      return String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
     }
     function copyText(text){
       navigator.clipboard?.writeText(text).then(()=>toast("Скопировано")).catch(()=>toast(text));
@@ -503,6 +590,7 @@
       document.getElementById("statWins").textContent=state.bestWin||0;
       document.getElementById("statCats").textContent=state.cats.length;
       renderShop();renderTrades();renderProfile();updateSpins();
+      if(syncLocked)setSyncLock(true);
     }
 
     const upgradeData=[
@@ -638,57 +726,110 @@
       document.getElementById("collection").innerHTML=state.cats.length?state.cats.map(c=>`<div class="cat-card rarity-${c.rarity}" data-cat="${c.id}"><div class="cat">🐈‍⬛</div><b>${c.name}</b><small>${names[c.rarity]}</small><small>${c.code}</small></div>`).join(""):'<div class="empty" style="grid-column:1/-1">Коллекция пока пустая</div>';
       document.getElementById("promoCodes").innerHTML=state.promos.length?state.promos.map(p=>`<div class="code-row"><input class="input" value="${p.code}" readonly><button data-copy="${p.code}">📋</button></div>`).join(""):'<div class="empty">Статусные промокоды отсутствуют</div>';
       document.getElementById("spinHistory").innerHTML=state.spinHistory.length?state.spinHistory.slice(0,5).map(item=>`<div class="spin-history-row"><span>${new Date(item.time).toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</span><b>+${item.prize} BIT</b></div>`).join(""):'<div class="empty">Выигрыши появятся здесь после спинов</div>';
-      const sel=document.getElementById("tradeCat");const old=sel.value;sel.innerHTML='<option value="">Выберите кота из инвентаря</option>'+state.cats.map(c=>`<option value="${c.id}">${c.name} · ${names[c.rarity]}</option>`).join("");sel.value=old;
     }
 
     function showCat(id){
       const c=state.cats.find(x=>x.id===id);if(!c)return;
-      document.getElementById("catModalContent").innerHTML=`<h3>${c.name}</h3><div class="cat-card rarity-${c.rarity}" style="min-height:150px"><div class="cat" style="font-size:64px">🐈‍⬛</div><b>${names[c.rarity]}</b><small>${c.code}</small></div><div class="divider"></div><button class="secondary-btn" data-copy="${c.code}">Скопировать код</button><button class="secondary-btn" data-trade-cat="${c.id}">Выставить в Трейды</button><button class="secondary-btn" id="closeCatBtn">Закрыть</button>`;
+      document.getElementById("catModalContent").innerHTML=`<h3>${c.name}</h3><div class="cat-card rarity-${c.rarity}" style="min-height:150px"><div class="cat" style="font-size:64px">🐈‍⬛</div><b>${names[c.rarity]}</b><small>${c.code}</small></div><div class="divider"></div><button class="secondary-btn" data-copy="${c.code}">Скопировать код</button><button class="secondary-btn" id="closeCatBtn">Закрыть</button>`;
       document.getElementById("catModal").classList.add("open");
     }
 
-    function makeMarket(){
-      const realNames=["Crypto_Mimi","BlackNox","VIP_Lux","PixelCat","NeonKiller","Max_Alfa"];
-      market=[];for(let i=0;i<5;i++){
-        const rarity=["rare","rare","legendary","legendary","mythic"][Math.floor(Math.random()*5)];
-        const mode=Math.random()<.28?"swap":"buy";
-        market.push({id:"m"+Date.now()+i,avatar:["🦊","🐺","🦁","🐱","🤖"][i%5],user:realNames[i]+"_"+Math.floor(Math.random()*90),cat:{name:"Кот "+randomName(),rarity,code:randomCode(prefixes[rarity])},price:mode==="buy"?[180,320,550,800,1600][["rare","legendary","mythic"].indexOf(rarity)]||300:0,mode});
-      }
-    }
     function renderTrades(){
-      const q=(document.getElementById("usernameSearch")?.value||"").trim().toLowerCase();
-      let list=market;if(q)list=market.filter(x=>x.user.toLowerCase().includes(q.replace("@","")));
-      document.getElementById("market").innerHTML=list.length?list.map((x,i)=>`<div class="trade card"><div class="trade-head"><div class="mini-avatar">${x.avatar}</div><div class="trade-info"><b>${x.user}</b><span>${x.mode==="swap"?"Предлагает обмен":"Продаёт кота"}</span></div></div><div class="cat-chip">🐈‍⬛ ${x.cat.name} · ${names[x.cat.rarity]}</div><button class="buy" style="width:100%" data-market="${x.id}">${x.mode==="swap"?"Предложить обмен":`Купить за ${x.price} BIT`}</button></div>`).join(""):'<div class="empty">Нет предложений по этому username</div>';
-    }
-    function marketDeal(id){
-      const x=market.find(v=>v.id===id);if(!x)return;
-      if(x.mode==="buy"){
-        if(state.balance<x.price)return toast("Недостаточно BIT");
-        state.balance-=x.price;
+      const balance=document.getElementById("tradeBalance");
+      const status=document.getElementById("tradeStatus");
+      const openCase=document.getElementById("openTradeCaseBtn");
+      const cases=document.getElementById("tradeCases");
+      const inventory=document.getElementById("tradeInventory");
+      const market=document.getElementById("market");
+      if(!tg||!tg.initData){
+        balance.textContent="—";
+        status.textContent="Открой игру из Telegram, чтобы торговать проверенными котами.";
+        openCase.disabled=true;
+        cases.innerHTML='<div class="empty" style="grid-column:1/-1">Кейсы доступны только в Telegram.</div>';
+        inventory.innerHTML='<div class="empty" style="grid-column:1/-1">Торговый инвентарь доступен только в Telegram.</div>';
+        market.innerHTML='<div class="empty" style="grid-column:1/-1">Войди через Telegram, чтобы увидеть рынок.</div>';
+        return;
       }
-      state.cats.push({...x.cat,id:Math.random().toString(36).slice(2)});
-      state.tradeHistory.push({type:"buy",name:x.cat.name,price:x.price,time:Date.now()});
-      haptic("success");saveState();toast("Сделка завершена: кот в коллекции");
-      market=market.filter(v=>v.id!==id);renderTrades();
+      if(tradeLoadError){
+        balance.textContent="—";
+        status.textContent=`Торговый сервер не подключён: ${tradeLoadError}`;
+        openCase.disabled=true;
+        cases.innerHTML='<div class="empty" style="grid-column:1/-1">Не удалось загрузить кейсы.</div>';
+        inventory.innerHTML='<div class="empty" style="grid-column:1/-1">Не удалось загрузить серверный инвентарь.</div>';
+        market.innerHTML='<div class="empty" style="grid-column:1/-1">Не удалось загрузить рынок.</div>';
+        return;
+      }
+      if(!tradeDataLoaded||!tradePlayer){
+        balance.textContent="…";
+        status.textContent="Подключаем торговый аккаунт Telegram…";
+        openCase.disabled=true;
+        cases.innerHTML='<div class="empty" style="grid-column:1/-1">Загружаем кейсы…</div>';
+        inventory.innerHTML='<div class="empty" style="grid-column:1/-1">Загружаем серверный инвентарь…</div>';
+        market.innerHTML='<div class="empty" style="grid-column:1/-1">Загружаем реальные предложения…</div>';
+        return;
+      }
+
+      balance.textContent=tradePlayer.balance;
+      status.textContent="Баланс и эти коты хранятся на сервере. Коты из старой локальной коллекции не участвуют в сделках.";
+      openCase.disabled=tradePlayer.balance<150;
+      cases.innerHTML=tradeCases.length?tradeCases.map(tradeCase=>`<div class="trade card">
+        <div class="trade-head"><div class="mini-avatar">📦</div><div class="trade-info"><b>Торговый кейс</b><span>Случайный серверный кот</span></div></div>
+        <button class="buy" style="width:100%;margin-top:8px" data-open-trade-case="${escapeHtml(tradeCase.id)}">Открыть кейс</button>
+      </div>`).join(""):'<div class="empty" style="grid-column:1/-1">Торговых кейсов пока нет.</div>';
+      inventory.innerHTML=tradeCats.length?tradeCats.map(cat=>`<div class="trade card">
+        <div class="trade-head"><div class="mini-avatar">🐈‍⬛</div><div class="trade-info"><b>${escapeHtml(cat.name)}</b><span>${escapeHtml(names[cat.rarity]||cat.rarity)}</span></div></div>
+        <div class="cat-chip">Код: ${escapeHtml(cat.code)}</div>
+        <select class="input" data-request-for="${escapeHtml(cat.id)}" aria-label="Способ обмена">
+          <option value="bit">За торговые BIT</option>
+          <option value="case">За торговый кейс</option>
+        </select>
+        <input class="input" type="number" min="1" max="1000000" value="150" data-price-for="${escapeHtml(cat.id)}" aria-label="Цена в BIT">
+        <button class="buy" style="width:100%;margin-top:8px" data-list-cat="${escapeHtml(cat.id)}" ${cat.is_listed?"disabled":""}>${cat.is_listed?"Уже выставлен":"Выставить на обмен"}</button>
+      </div>`).join(""):'<div class="empty" style="grid-column:1/-1">Серверных котов пока нет. Открой торговый кейс.</div>';
+      market.innerHTML=tradeListings.length?tradeListings.map(listing=>{
+        const own=listing.sellerId===tradePlayer.telegramId;
+        const payment=listing.requestedType==="case"?"за 1 торговый кейс":`за ${listing.price} BIT`;
+        return `<div class="trade card">
+          <div class="trade-head"><div class="mini-avatar">🐈</div><div class="trade-info"><b>${escapeHtml(listing.sellerName)}</b><span>${own?"Твой лот":"Игрок Telegram"}</span></div></div>
+          <div class="cat-chip">🐈‍⬛ ${escapeHtml(listing.catName)} · ${escapeHtml(names[listing.rarity]||listing.rarity)}</div>
+          <button class="buy" style="width:100%" data-buy-listing="${escapeHtml(listing.id)}" ${own?"disabled":""}>${own?"Твой лот":`Получить кота ${payment}`}</button>
+          ${own?`<button class="secondary-btn" data-cancel-listing="${escapeHtml(listing.id)}">Снять с продажи</button>`:""}
+        </div>`;
+      }).join(""):'<div class="empty" style="grid-column:1/-1">Реальных предложений пока нет.</div>';
     }
-    function createTrade(){
-      const catId=document.getElementById("tradeCat").value;if(!catId)return toast("Выберите кота");
-      const c=state.cats.find(x=>x.id===catId);if(!c)return;
-      const price=parseInt(document.getElementById("tradePrice").value||"0",10);
-      const listing={id:"t"+Date.now(),cat:c,price:price>0?price:0,mode:price>0?"buy":"swap",user:userHandle(),time:Date.now()};
-      state.tradeListings.push(listing);saveState();toast("Лот выставлен");
+    async function refreshTradeData(){
+      if(!tg||!tg.initData)return;
+      const result=await requestTradeApi("market");
+      tradePlayer=result.player;
+      tradeCats=result.cats;
+      tradeCases=result.cases||[];
+      tradeListings=result.listings;
+      tradeDataLoaded=true;
+      tradeLoadError=null;
+      renderTrades();
     }
-    function createExchangeCode(){
-      const catId=document.getElementById("tradeCat").value;if(!catId)return toast("Выберите кота");
-      const c=state.cats.find(x=>x.id===catId);if(!c)return;
-      const code=randomCode("TRADE");
-      state.exchangeCodes[code]=c.id;saveState();copyText(code);
-    }
-    function useExchangeCode(){
-      const code=document.getElementById("exchangeCodeInput").value.trim().toUpper();
-      if(!code)return toast("Введите код обмена");
-      toast("Код принят: кот обмена будет подтверждён администратором");
-      haptic("success");
+    async function performTradeAction(action,payload,successMessage){
+      let result;
+      try{
+        result=await requestTradeApi(action,payload);
+      }catch(error){
+        console.error("Telegram trade action failed:",error);
+        toast(error.message);
+        return;
+      }
+      if(action==="buyListing"&&!result.notificationsSent){
+        toast("Сделка завершена, но бот не смог отправить сообщения. Покупателю и продавцу нужно нажать /start у бота.");
+      }else{
+        toast(successMessage);
+      }
+      try{
+        await refreshTradeData();
+      }catch(error){
+        console.error("Trade action succeeded but market refresh failed:",error);
+        tradeLoadError=error.message;
+        renderTrades();
+        toast("Сделка завершена, но не удалось обновить рынок.");
+      }
     }
 
     document.querySelectorAll(".nav button").forEach(btn=>btn.addEventListener("click",()=>{
@@ -719,15 +860,33 @@
     document.getElementById("catModal").addEventListener("click",e=>{
       if(e.target.id==="closeCatBtn")document.getElementById("catModal").classList.remove("open");
     });
-    document.getElementById("market").addEventListener("click",e=>{const b=e.target.closest("[data-market]");if(b)marketDeal(b.dataset.market)});
-    document.getElementById("refreshMarketBtn").addEventListener("click",()=>{makeMarket();renderTrades();haptic();toast("Рынок обновлён")});
-    document.getElementById("usernameSearch").addEventListener("input",renderTrades);
-    document.getElementById("createTradeBtn").addEventListener("click",createTrade);
-    document.getElementById("createCodeBtn").addEventListener("click",createExchangeCode);
-    document.getElementById("useCodeBtn").addEventListener("click",useExchangeCode);
+    document.getElementById("openTradeCaseBtn").addEventListener("click",()=>performTradeAction("openCase",{},"Торговый кейс куплен"));
+    document.getElementById("tradeCases").addEventListener("click",event=>{
+      const button=event.target.closest("[data-open-trade-case]");
+      if(button)performTradeAction("openStoredCase",{caseId:button.dataset.openTradeCase},"Кейс открыт: получен серверный кот");
+    });
+    document.getElementById("refreshTradeMarketBtn").addEventListener("click",async()=>{
+      try{await refreshTradeData();}
+      catch(error){console.error("Trade market refresh failed:",error);tradeLoadError=error.message;renderTrades();toast(error.message);}
+    });
+    document.getElementById("tradeInventory").addEventListener("click",event=>{
+      const button=event.target.closest("[data-list-cat]");
+      if(!button)return;
+      const requestSelect=button.closest(".trade").querySelector("[data-request-for]");
+      const priceInput=button.closest(".trade").querySelector("[data-price-for]");
+      const requestedType=requestSelect?.value==="case"?"case":"bit";
+      const price=Number(priceInput.value);
+      if(requestedType==="bit"&&(!Number.isSafeInteger(price)||price<1||price>1000000))return toast("Укажи цену от 1 до 1000000 BIT");
+      performTradeAction("createListing",{catId:button.dataset.listCat,requestedType,price,requestedAmount:requestedType==="case"?1:price},requestedType==="case"?"Кот выставлен в обмен на кейс":"Кот выставлен на рынок");
+    });
+    document.getElementById("market").addEventListener("click",event=>{
+      const buy=event.target.closest("[data-buy-listing]");
+      if(buy)return performTradeAction("buyListing",{listingId:buy.dataset.buyListing},"Сделка завершена");
+      const cancel=event.target.closest("[data-cancel-listing]");
+      if(cancel)performTradeAction("cancelListing",{listingId:cancel.dataset.cancelListing},"Лот снят с продажи");
+    });
     document.addEventListener("click",e=>{
       const copy=e.target.closest("[data-copy]");if(copy)copyText(copy.dataset.copy);
-      const trade=e.target.closest("[data-trade-cat]");if(trade){document.getElementById("catModal").classList.remove("open");document.querySelector('[data-view="tradesView"]').click();document.getElementById("tradeCat").value=trade.dataset.tradeCat}
     });
 
     function openAdminByTap(){
@@ -789,7 +948,6 @@
         state.spins=count;state.nextSpin=count<5?(state.nextSpin||Date.now()+30*60*1000):0;toast(`Установлено спинов: ${count}/5`);
       }else if(act==="resetBalance"){state.balance=0;toast("Баланс сброшен")}
       else if(act==="spins"){state.spins=5;state.nextSpin=0;toast("Спины восстановлены")}
-      else if(act==="randomTrades"){makeMarket();toast("Демо-рынок обновлён")}
       else if(act==="generatePromos"){
         const raw=document.getElementById("adminPromoPrefix").value.trim().toUpperCase()||"MAX-GIFT";
         const prefix=raw.replace(/[^A-Z0-9-]/g,"").slice(0,16);
@@ -823,13 +981,35 @@
       haptic("success");saveState();
     }));
 
-    makeMarket();
-    render();
-    if(state.pendingPrize!==null){
-      currentPendingPrize=state.pendingPrize;
-      document.getElementById("winPrize").textContent=`+${currentPendingPrize} BIT`;
-      document.getElementById("winModal").classList.add("open");
+    async function startApp(){
+      if(tg&&tg.initData){
+        setSyncLock(true);
+        try{
+          await initializeRemoteProgress();
+          toast("Прогресс синхронизирован с Telegram");
+        }catch(error){
+          console.error("Progress synchronization failed:",error);
+          toast(`Синхронизация не работает: ${error.message}`);
+        }finally{
+          setSyncLock(false);
+        }
+      }
+      render();
+      if(state.pendingPrize!==null){
+        currentPendingPrize=state.pendingPrize;
+        document.getElementById("winPrize").textContent=`+${currentPendingPrize} BIT`;
+        document.getElementById("winModal").classList.add("open");
+      }
+      if(tg&&tg.initData){
+        try{await refreshTradeData();}
+        catch(error){
+          console.error("Trade account loading failed:",error);
+          tradeLoadError=error.message;
+          renderTrades();
+        }
+      }
     }
+    startApp();
   </script>
 </body>
 </html>
